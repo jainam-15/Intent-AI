@@ -1,0 +1,242 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id                String    @id @default(uuid()) @db.Uuid
+  email             String    @unique
+  password_hash     String?
+  name              String?
+  avatar_url        String?
+  provider          String?   @default("email")
+  plan              String?   @default("free")
+  credits_remaining Int?      @default(10)
+  credits_monthly   Int?      @default(10)
+  last_refill_at    DateTime? @default(now()) @db.Timestamptz()
+  system_prompt     String?
+  ultra_thinking    Boolean?  @default(false)
+  stripe_customer_id String?
+  team_id           String?   @db.Uuid
+  role              String?   @default("owner")
+  created_at        DateTime? @default(now()) @db.Timestamptz()
+  updated_at        DateTime? @default(now()) @db.Timestamptz()
+
+  team              Team?     @relation("TeamUsers", fields: [team_id], references: [id])
+  owned_teams       Team[]    @relation("TeamOwner")
+  
+  projects          Project[]
+  credit_transactions CreditTransaction[]
+  subscriptions     Subscription[]
+  github_connections GithubConnection[]
+  audit_logs        AuditLog[]
+
+  @@map("users")
+}
+
+model Team {
+  id           String    @id @default(uuid()) @db.Uuid
+  name         String
+  owner_id     String?   @db.Uuid
+  plan         String?   @default("enterprise")
+  sso_provider String?
+  sso_config   Json?
+  created_at   DateTime? @default(now()) @db.Timestamptz()
+  
+  owner        User?     @relation("TeamOwner", fields: [owner_id], references: [id], onDelete: Cascade)
+  users        User[]    @relation("TeamUsers")
+  projects     Project[]
+  audit_logs   AuditLog[]
+
+  @@map("teams")
+}
+
+model Project {
+  id            String    @id @default(uuid()) @db.Uuid
+  user_id       String    @db.Uuid
+  team_id       String?   @db.Uuid
+  name          String
+  description   String?
+  status        String?   @default("draft")
+  template      String?
+  model         String?   @default("gemini")
+  budget_limit  Int?
+  credits_used  Decimal?  @default(0) @db.Decimal(10,2)
+  thumbnail_url String?
+  deploy_url    String?
+  github_repo   String?
+  system_prompt String?
+  forked_from   String?   @db.Uuid
+  created_at    DateTime? @default(now()) @db.Timestamptz()
+  updated_at    DateTime? @default(now()) @db.Timestamptz()
+
+
+  user          User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  team          Team?     @relation(fields: [team_id], references: [id])
+  parent_project Project? @relation("ForkedProjects", fields: [forked_from], references: [id])
+  forked_projects Project[] @relation("ForkedProjects")
+
+  files         ProjectFile[]
+  versions      ProjectVersion[]
+  messages      Message[]
+  agent_tasks   AgentTask[]
+  credit_transactions CreditTransaction[]
+  deployments   Deployment[]
+  
+  @@index([user_id])
+  @@index([team_id])
+  @@map("projects")
+}
+
+model ProjectFile {
+  id         String    @id @default(uuid()) @db.Uuid
+  project_id String    @db.Uuid
+  path       String
+  content    String?
+  file_type  String?
+  size_bytes Int?      @default(0)
+  created_at DateTime? @default(now()) @db.Timestamptz()
+  updated_at DateTime? @default(now()) @db.Timestamptz()
+
+  project    Project   @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@unique([project_id, path])
+  @@index([project_id])
+  @@map("project_files")
+}
+
+model ProjectVersion {
+  id             String    @id @default(uuid()) @db.Uuid
+  project_id     String    @db.Uuid
+  version_number Int
+  label          String?
+  agent_name     String?
+  files_snapshot Json
+  metadata       Json?
+  created_at     DateTime? @default(now()) @db.Timestamptz()
+
+  project        Project   @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@unique([project_id, version_number])
+  @@index([project_id])
+  @@map("project_versions")
+}
+
+model Message {
+  id         String    @id @default(uuid()) @db.Uuid
+  project_id String    @db.Uuid
+  role       String
+  agent_name String?
+  content    String
+  metadata   Json?
+  created_at DateTime? @default(now()) @db.Timestamptz()
+
+  project    Project   @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@index([project_id])
+  @@map("messages")
+}
+
+model AgentTask {
+  id               String    @id @default(uuid()) @db.Uuid
+  project_id       String    @db.Uuid
+  agent_name       String
+  task_description String
+  status           String?   @default("pending")
+  output           Json?
+  tokens_used      Int?      @default(0)
+  credits_cost     Decimal?  @default(0) @db.Decimal(5,2)
+  started_at       DateTime? @db.Timestamptz()
+  completed_at     DateTime? @db.Timestamptz()
+  created_at       DateTime? @default(now()) @db.Timestamptz()
+
+  project          Project   @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@index([project_id])
+  @@map("agent_tasks")
+}
+
+model CreditTransaction {
+  id            String    @id @default(uuid()) @db.Uuid
+  user_id       String    @db.Uuid
+  project_id    String?   @db.Uuid
+  amount        Decimal   @db.Decimal(10,2)
+  type          String
+  description   String?
+  agent_name    String?
+  balance_after Decimal?  @db.Decimal(10,2)
+  created_at    DateTime? @default(now()) @db.Timestamptz()
+
+  user          User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  project       Project?  @relation(fields: [project_id], references: [id])
+
+  @@index([user_id])
+  @@map("credit_transactions")
+}
+
+model Subscription {
+  id                      String    @id @default(uuid()) @db.Uuid
+  user_id                 String    @db.Uuid
+  plan                    String
+  status                  String?   @default("active")
+  payment_provider        String?
+  payment_subscription_id String?
+  current_period_start    DateTime? @db.Timestamptz()
+  current_period_end      DateTime? @db.Timestamptz()
+  created_at              DateTime? @default(now()) @db.Timestamptz()
+  updated_at              DateTime? @default(now()) @db.Timestamptz()
+
+  user                    User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id])
+  @@map("subscriptions")
+}
+
+model Deployment {
+  id            String    @id @default(uuid()) @db.Uuid
+  project_id    String    @db.Uuid
+  status        String?   @default("pending")
+  provider      String?   @default("vercel")
+  deploy_url    String?
+  build_logs    String?
+  deployment_id String?
+  created_at    DateTime? @default(now()) @db.Timestamptz()
+
+  project       Project   @relation(fields: [project_id], references: [id], onDelete: Cascade)
+
+  @@index([project_id])
+  @@map("deployments")
+}
+
+model GithubConnection {
+  id              String    @id @default(uuid()) @db.Uuid
+  user_id         String    @db.Uuid
+  github_username String
+  access_token    String
+  refresh_token   String?
+  created_at      DateTime? @default(now()) @db.Timestamptz()
+
+  user            User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  @@map("github_connections")
+}
+
+model AuditLog {
+  id            String    @id @default(uuid()) @db.Uuid
+  team_id       String?   @db.Uuid
+  user_id       String?   @db.Uuid
+  action        String
+  resource_type String?
+  resource_id   String?   @db.Uuid
+  metadata      Json?
+  created_at    DateTime? @default(now()) @db.Timestamptz()
+
+  team          Team?     @relation(fields: [team_id], references: [id], onDelete: Cascade)
+  user          User?     @relation(fields: [user_id], references: [id])
+
+  @@index([team_id])
+  @@map("audit_logs")
+}
